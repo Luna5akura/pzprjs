@@ -468,12 +468,46 @@ function clearGenericSolverOverlay() {
 				}
 			}
 		}
+		// 描画側のキャッシュも落とす。盤面が置き換え/縮小されたとき、
+		// 旧盤面のセル id に対応する solver overlay 要素が vid キャッシュに
+		// 残り、新盤面の描画 (vhide ループ) から参照されずに表示され続ける
+		// ことがあったため、_solver_ 系の vid 要素をここで全部破棄する。
+		changed += clearSolverOverlayRenderCache();
 		if (changed > 0) {
 			ui.puzzle.redraw();
 		}
 	});
 	hasSolverState = false;
 	return changed;
+}
+
+function clearSolverOverlayRenderCache() {
+	var removed = 0;
+	try {
+		var ctx = ui.puzzle && ui.puzzle.painter && ui.puzzle.painter.context;
+		if (!ctx) {
+			return 0;
+		}
+		var layers = ctx.layers || {};
+		for (var li = 0; li < 4; li++) {
+			var name = ["solver_cell", "solver_excell", "solver_line", "solver_peke"][li];
+			var layer = layers[name];
+			if (layer) {
+				while (layer.firstChild) {
+					layer.removeChild(layer.firstChild);
+					removed++;
+				}
+			}
+		}
+		var elements = ctx.elements || {};
+		for (var key in elements) {
+			if (key.indexOf("_solver_") >= 0) {
+				delete elements[key];
+				removed++;
+			}
+		}
+	} catch (e) {}
+	return removed;
 }
 
 function clearTravelLineSolverOverlay() {
@@ -2078,8 +2112,409 @@ function initializeSolverUi() {
 	refreshVisibility();
 }
 
-pzpr.on("load", function() {
-	if (window.ui && ui.puzzle) {
-		initializeSolverUi();
+// solver パネルの初期化。pzpr の load イベントを待つだけでなく、
+// ui.puzzle が生成されるまでリトライする。別の load ハンドラが例外を
+// 投げると後続のハンドラが実行されない (event.js postload は try/catch
+// しない) ため、初期化が飛ばされることがあった。冪等なので多重初期化
+// しても安全。
+var solverUiInitialized = false;
+function tryInitializeSolverUi() {
+	if (solverUiInitialized) {
+		return;
 	}
-});
+	if (!window.ui || !ui.puzzle) {
+		return;
+	}
+	solverUiInitialized = true;
+	initializeSolverUi();
+}
+
+pzpr.on("load", tryInitializeSolverUi);
+
+var solverUiInitAttempts = 0;
+(function retrySolverUiInit() {
+	if (solverUiInitialized) {
+		return;
+	}
+	if (window.ui && ui.puzzle) {
+		tryInitializeSolverUi();
+		return;
+	}
+	if (++solverUiInitAttempts < 400) {
+		setTimeout(retrySolverUiInit, 50);
+	}
+})();
+
+// ============================================================================
+// TEMPORARY overlap diagnostics (remove after the overlay bug is found).
+// Records the solver overlay event stream (solve/apply/clear/history/draw),
+// scans the whole board after every mutation for duplicate or conflicting
+// entries, and auto-uploads everything to the local log collector
+// (http://127.0.0.1:8643/solver-log) so the session can be analyzed without
+// asking the user for reproduction steps. Falls back to localStorage and
+// console.debug (window.__solverOverlapDump() dumps the current buffer).
+// ============================================================================
+(function() {
+	var LOG_KEY = "pzpr.solver.overlap-log";
+	var UPLOAD_URL = "http://127.0.0.1:8643/solver-log";
+	var MAX_KEEP = 300;
+	var buffer = [];
+	var lastDrawSig = "";
+
+	try {
+		var raw = window.localStorage.getItem(LOG_KEY);
+		if (raw) {
+			var parsed = JSON.parse(raw);
+			if (Array.isArray(parsed)) {
+				buffer = parsed.slice(-MAX_KEEP);
+			}
+		}
+	} catch (e) {}
+
+	function ovPersist() {
+		try {
+			if (buffer.length > MAX_KEEP) {
+				buffer = buffer.slice(-MAX_KEEP);
+			}
+			window.localStorage.setItem(LOG_KEY, JSON.stringify(buffer));
+		} catch (e) {}
+	}
+
+	function ovUpload() {
+		if (!buffer.length) {
+			return;
+		}
+		var payload = JSON.stringify(buffer);
+		try {
+			fetch(UPLOAD_URL, {
+				method: "POST",
+				body: payload,
+				headers: { "Content-Type": "text/plain" }
+			}).then(function() {
+				buffer = [];
+				ovPersist();
+			}).catch(function() {});
+		} catch (e) {}
+	}
+
+	function ovLog(ev, data) {
+		var rec = { t: Date.now(), ev: ev };
+		for (var k in data) {
+			rec[k] = data[k];
+		}
+		buffer.push(rec);
+		ovPersist();
+		try {
+			if (window.console && console.debug) {
+				console.debug("[pzpr-solver-ovdbg]", JSON.stringify(rec));
+			}
+		} catch (e) {}
+	}
+
+	function ovBoardInfo() {
+		try {
+			if (!window.ui || !ui.puzzle || !ui.puzzle.board) {
+				return null;
+			}
+			var url = "";
+			try {
+				url = ui.puzzle.getURL(pzpr.parser.URL_PZPRV3);
+			} catch (e) {
+				url = "ERR:" + e.message;
+			}
+			return {
+				pid: ui.puzzle.pid,
+				mode: ui.puzzle.editmode ? "edit" : "play",
+				size: ui.puzzle.board.cols + "x" + ui.puzzle.board.rows,
+				url: url,
+				ready: ui.puzzle.ready
+			};
+		} catch (e) {
+			return { err: e.message };
+		}
+	}
+
+	function ovScanStates() {
+		var out = { total: 0, multi: [], conflicts: [], grid: "", hasSolverState: hasSolverState };
+		try {
+			var bd = window.ui && ui.puzzle && ui.puzzle.board;
+			if (!bd) {
+				out.err = "no board";
+				return out;
+			}
+			out.cell0 = bd.cell.length && bd.cell[0] && bd.cell[0].id;
+			out.boardMark = bd._ovMark ? bd._ovMark : (bd._ovMark = Math.random().toString(36).slice(2, 8));
+			for (var i = 0; i < bd.cell.length; i++) {
+				var c = bd.cell[i];
+				if (!c || c.isnull) {
+					continue;
+				}
+				var s = c._solverState;
+				var arr = Array.isArray(s) ? s : s ? [s] : [];
+				var kinds = [];
+				for (var k = 0; k < arr.length; k++) {
+					var it = arr[k].item;
+					kinds.push(typeof it === "string" ? it : it && it.kind);
+				}
+				out.total += arr.length;
+				if (arr.length > 1) {
+					out.multi.push(c.bx + "," + c.by + "=" + arr.length);
+				}
+				if (kinds.indexOf("fill") >= 0 && kinds.indexOf("dot") >= 0) {
+					out.conflicts.push(c.bx + "," + c.by);
+				}
+				out.grid +=
+					arr.length === 0
+						? "."
+						: arr.length > 1
+						? "M"
+						: kinds[0] === "fill"
+						? "#"
+						: kinds[0] === "dot"
+						? "+"
+						: kinds[0].charAt(0);
+			}
+			try {
+				var ctx = ui.puzzle.painter && ui.puzzle.painter.context;
+				var layer = ctx && ctx.layers && ctx.layers["solver_cell"];
+				out.layerChildren = layer ? layer.children.length : -1;
+				out.layerVisible = 0;
+				if (layer) {
+					for (var li = 0; li < layer.children.length; li++) {
+						if (layer.children[li].getAttribute("display") !== "none") {
+							out.layerVisible++;
+						}
+					}
+				}
+				out.elements = ctx && ctx.elements ? Object.keys(ctx.elements).length : -1;
+			} catch (e) {
+				out.layerErr = e.message;
+			}
+		} catch (e) {
+			out.err = e.message;
+		}
+		return out;
+	}
+
+	function ovHasAnomaly(scan) {
+		if (scan.multi.length || scan.conflicts.length) {
+			return true;
+		}
+		if (scan.total > 0 && !hasSolverState) {
+			return true;
+		}
+		if (scan.layerVisible > scan.total) {
+			return true;
+		}
+		return false;
+	}
+
+	function ovShot() {
+		try {
+			var svg =
+				ui.puzzle &&
+				ui.puzzle.painter &&
+				ui.puzzle.painter.context &&
+				ui.puzzle.painter.context.child;
+			if (!svg) {
+				return null;
+			}
+			var s = new XMLSerializer().serializeToString(svg);
+			return s.length > 800000 ? s.slice(0, 800000) : s;
+		} catch (e) {
+			return "ERR:" + e.message;
+		}
+	}
+
+	window.__solverOverlapDump = function() {
+		try {
+			return JSON.stringify(
+				{ buffer: buffer, scan: ovScanStates() },
+				null,
+				1
+			);
+		} catch (e) {
+			return String(e);
+		}
+	};
+
+	// ---- wrap the module functions ----
+
+	var ovOrigClear = clearGenericSolverOverlay;
+	clearGenericSolverOverlay = function() {
+		var before = ovScanStates();
+		var ret = ovOrigClear.apply(this, arguments);
+		var after = ovScanStates();
+		ovLog("clear", {
+			board: ovBoardInfo(),
+			before: before.total,
+			after: after.total,
+			afterScan: after
+		});
+		if (after.total > 0) {
+			ovLog("ANOMALY clear-residue", { after: after, shot: ovShot() });
+		}
+		return ret;
+	};
+
+	var ovOrigAppend = appendSolverOverlayState;
+	appendSolverOverlayState = function(piece, entry) {
+		var had = piece && piece._solverState;
+		var hadLen = Array.isArray(had) ? had.length : had ? 1 : 0;
+		if (hadLen > 0) {
+			ovLog("append-over-existing", {
+				piece: piece && piece.id,
+				bx: piece && piece.bx,
+				by: piece && piece.by,
+				hadLen: hadLen,
+				newKind: entry && entry.item && (typeof entry.item === "string" ? entry.item : entry.item.kind),
+				board: ovBoardInfo(),
+				req: solveRequestId
+			});
+		}
+		return ovOrigAppend.apply(this, arguments);
+	};
+
+	var ovOrigApply = applyGenericSolverOverlayDescription;
+	applyGenericSolverOverlayDescription = function(result) {
+		var dataLen =
+			result && result.description && result.description.data
+				? result.description.data.length
+				: -1;
+		ovLog("apply-start", {
+			board: ovBoardInfo(),
+			dataLen: dataLen,
+			isUnique: !!(result && result.description && result.description.isUnique),
+			req: solveRequestId
+		});
+		var ret;
+		try {
+			ret = ovOrigApply.apply(this, arguments);
+		} catch (e) {
+			ovLog("apply-threw", {
+				message: e && e.message,
+				board: ovBoardInfo(),
+				req: solveRequestId
+			});
+			throw e;
+		}
+		var scan = ovScanStates();
+		ovLog("apply-done", { ret: ret, scan: scan, req: solveRequestId });
+		if (ovHasAnomaly(scan)) {
+			ovLog("ANOMALY apply", { scan: scan, shot: ovShot() });
+		}
+		return ret;
+	};
+
+	var ovOrigHistory = onHistoryChange;
+	onHistoryChange = function() {
+		ovLog("history", {
+			board: ovBoardInfo(),
+			isApplying: isApplying,
+			hadState: hasSolverState,
+			req: solveRequestId
+		});
+		var ret = ovOrigHistory.apply(this, arguments);
+		var scan = ovScanStates();
+		if (ovHasAnomaly(scan)) {
+			ovLog("ANOMALY history", { scan: scan, shot: ovShot() });
+		}
+		return ret;
+	};
+
+	var ovOrigRun = runSolver;
+	runSolver = function() {
+		ovLog("run-solver", {
+			board: ovBoardInfo(),
+			isApplying: isApplying,
+			req: solveRequestId
+		});
+		return ovOrigRun.apply(this, arguments);
+	};
+
+	// ---- draw hook: compare actually painted marks with cell state ----
+	var ovOrigInit = initializeSolverUi;
+	initializeSolverUi = function() {
+		ovOrigInit.apply(this, arguments);
+		ovInstallDrawHook();
+		// ready 時に盤面が入れ替わる: 置き換え直前のセルが _solverState を
+		// 持ち越していないか (Cell オブジェクト再利用) を記録する
+		try {
+			ui.puzzle.on("ready", function() {
+				ovLog("ready-preclear-scan", { scan: ovScanStates(), board: ovBoardInfo() });
+				ovInstallDrawHook();
+			});
+			ui.puzzle.on("fail-open", function() {
+				ovLog("fail-open", { scan: ovScanStates(), board: ovBoardInfo() });
+			});
+		} catch (e) {}
+	};
+
+	var ovDrawHookAttempts = 0;
+	function ovInstallDrawHook() {
+		try {
+			var painter = ui.puzzle && ui.puzzle.painter;
+			if (!painter || painter.__ovDrawHooked) {
+				return;
+			}
+			painter.__ovDrawHooked = true;
+			var origDraw = painter.drawSolverOverlayCells;
+			if (typeof origDraw !== "function") {
+				painter.__ovDrawHooked = false;
+				return;
+			}
+			painter.drawSolverOverlayCells = function() {
+				origDraw.apply(this, arguments);
+				try {
+					var ctx = this.context;
+					var layer = ctx && ctx.layers && ctx.layers["solver_cell"];
+					var painted = 0;
+					if (layer) {
+						for (var i = 0; i < layer.children.length; i++) {
+							var el = layer.children[i];
+							if (
+								el.getAttribute("display") !== "none" &&
+								el.getAttribute("fill") !== "none"
+							) {
+								painted++;
+							}
+						}
+					}
+					var expected = 0;
+					for (var j = 0; j < this.range.cells.length; j++) {
+						var cell = this.range.cells[j];
+						var st = cell._solverState;
+						if (st && !this.hasAnswerCellState(cell)) {
+							expected += Math.min(
+								Array.isArray(st) ? st.length : 1,
+								this.solverCellOverlaySlots
+							);
+						}
+					}
+					var sig = painted + "/" + expected;
+					if (sig !== lastDrawSig) {
+						lastDrawSig = sig;
+						ovLog("draw", {
+							painted: painted,
+							expected: expected,
+							board: ovBoardInfo()
+						});
+						if (painted > expected) {
+							ovLog("ANOMALY draw-overpaint", { painted: painted, expected: expected, shot: ovShot() });
+						}
+					}
+				} catch (e) {
+					ovLog("draw-hook-error", { message: e && e.message });
+				}
+			};
+			ovLog("draw-hook-installed", { board: ovBoardInfo() });
+		} catch (e) {
+			ovLog("draw-hook-install-error", { message: e && e.message });
+		}
+	}
+
+	ovLog("boot", { board: ovBoardInfo(), href: window.location.href });
+	setInterval(ovUpload, 1500);
+	window.addEventListener("beforeunload", ovUpload);
+	ovUpload();
+})();

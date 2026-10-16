@@ -100,13 +100,17 @@
 			search = search.substr(1);
 		}
 
-		while (search.match(/^(\w+)\=(\w+)\&(.*)/)) {
+		while (search.match(/^(\w+)\=(\w+)(?:&(.*))?/)) {
 			onload_option[RegExp.$1] = RegExp.$2;
-			search = RegExp.$3;
+			search = RegExp.$3 || "";
 		}
 
 		onload_pzv = search;
 		var pzl = pzpr.parser.parseURL(search);
+		if (!pzl.pid && onload_option.pid) {
+			/* "?pid=xxx" 形式: URL本体に種類が無い場合は option の pid を使う */
+			pzl = pzpr.parser.parseURL(onload_option.pid);
+		}
 		var startmode = pzl.mode || (!pzl.body ? "editor" : "player");
 		onload_option.type = onload_option.type || startmode;
 
