@@ -15,6 +15,421 @@ var TL_BORDER_CLUES = {
 	BLOCK: 3,
 	BOUNDARY_ARROW: 4
 };
+
+// Format Z packs six bits per URL-safe character. Legacy bodies always start
+// with a base-32 border digit (or a number16 cell token on a 1x1 board).
+// In board ID order, write floors, inside borders, arrows, crosses and cell
+// types. Cell directions and numbers follow, then IN/OUT and 0-5 padding bits.
+var TL_URL = (function() {
+	var alphabet =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	// The last tag stores an explicit clue number, including legacy -2.
+	var cellTypes = [3, 4, 7, 8, 14, 15, 16, -2];
+	var crossTypes = [0, 1, 2, 3, 4, 11, 12, 13];
+
+	function bits(value, width) {
+		if (value < 0 || value >= Math.pow(2, width)) {
+			throw new Error("Travel Line value does not fit its field");
+		}
+		return width ? value.toString(2).padStart(width, "0") : "";
+	}
+
+	function widthFor(size) {
+		return size > 1 ? (size - 1).toString(2).length : 0;
+	}
+
+	// Elias gamma for positive integers, including run lengths.
+	function gamma(value) {
+		var binary = value.toString(2);
+		return binary.padStart(2 * binary.length - 1, "0");
+	}
+
+	// A layer is empty (0), a bitmap (10), alternating runs (110), or a
+	// sparse list (111). Rice-code the gaps using the mean spacing to set
+	// the remainder width, so the decoder only needs the number of marks.
+	function mask(raw) {
+		var first = raw.indexOf("1");
+		if (first < 0) {
+			return "0";
+		}
+		var best = "10" + raw;
+		var runs = "110" + raw.charAt(0);
+		var count = 0;
+		var start = 0;
+		for (var i = 0; i < raw.length; i++) {
+			if (raw.charAt(i) === "1") {
+				count++;
+			}
+			if (raw.charAt(i) !== raw.charAt(i + 1)) {
+				runs += gamma(i + 1 - start);
+				start = i + 1;
+			}
+		}
+		if (runs.length < best.length) {
+			best = runs;
+		}
+		var width = widthFor(Math.ceil(raw.length / count)) - 1;
+		if (width < 1 || count * (width + 1) >= best.length) {
+			return best;
+		}
+		var step = Math.pow(2, width);
+		var sparse = "111" + gamma(count);
+		var prev = -1;
+		for (var pos = first; pos >= 0; pos = raw.indexOf("1", pos + 1)) {
+			var gap = pos - prev - 1;
+			sparse +=
+				"0".repeat(Math.floor(gap / step)) + "1" + bits(gap % step, width);
+			prev = pos;
+		}
+		return sparse.length < best.length ? sparse : best;
+	}
+
+	function Reader(data) {
+		this.pos = 0;
+		this.data = data.replace(/[\s\S]/g, function(c) {
+			var value = alphabet.indexOf(c);
+			if (value < 0) {
+				throw new Error("Invalid Travel Line URL character");
+			}
+			return bits(value, 6);
+		});
+	}
+	Reader.prototype.take = function(width) {
+		var start = this.pos;
+		this.pos += width;
+		if (this.pos > this.data.length) {
+			throw new Error("Truncated Travel Line URL");
+		}
+		return this.data.slice(start, this.pos);
+	};
+	Reader.prototype.read = function(width) {
+		return width ? parseInt(this.take(width), 2) : 0;
+	};
+	Reader.prototype.gamma = function() {
+		var width = 0;
+		while (!this.read(1)) {
+			if (++width > 52) {
+				throw new Error("Invalid Travel Line number");
+			}
+		}
+		return Math.pow(2, width) + this.read(width);
+	};
+	Reader.prototype.mask = function(size) {
+		if (!this.read(1)) {
+			return "";
+		}
+		if (!this.read(1)) {
+			return this.take(size);
+		}
+		var raw = "";
+		if (!this.read(1)) {
+			var bit = this.read(1);
+			while (raw.length < size) {
+				var length = this.gamma();
+				if (length > size - raw.length) {
+					throw new Error("Invalid Travel Line run");
+				}
+				raw += String(bit).repeat(length);
+				bit ^= 1;
+			}
+		} else {
+			var count = this.gamma();
+			var width = widthFor(Math.ceil(size / count)) - 1;
+			if (width < 1) {
+				throw new Error("Invalid Travel Line count");
+			}
+			var step = Math.pow(2, width);
+			for (var i = 0; i < count; i++) {
+				var gap = 0;
+				while (!this.read(1)) {
+					gap += step;
+				}
+				gap += this.read(width);
+				if (gap >= size - raw.length) {
+					throw new Error("Invalid Travel Line position");
+				}
+				raw += "0".repeat(gap) + "1";
+			}
+		}
+		return raw;
+	};
+
+	// Store positions separately from values. A repeated type costs only
+	// one tag for the whole layer, even if it covers the entire board.
+	function layer(pieces, width, get) {
+		var raw = "",
+			values = "",
+			same = true,
+			first = null;
+		for (var i = 0; i < pieces.length; i++) {
+			var value = get(pieces[i]);
+			raw += value < 0 ? "0" : "1";
+			if (value >= 0 && width) {
+				if (first === null) {
+					first = value;
+				}
+				same = same && value === first;
+				values += bits(value, width);
+			}
+		}
+		if (values.length > width) {
+			values = same ? "1" + bits(first, width) : "0" + values;
+		}
+		return mask(raw) + values;
+	}
+
+	Reader.prototype.layer = function(pieces, width, set) {
+		var raw = this.mask(pieces.length);
+		var first = raw.indexOf("1");
+		var same = width && first !== raw.lastIndexOf("1") && this.read(1);
+		var value = same ? this.read(width) : 0;
+		for (var i = first; i >= 0; i = raw.indexOf("1", i + 1)) {
+			set(pieces[i], same ? value : this.read(width));
+		}
+	};
+
+	// Long sequences of Order clues often progress by a constant step.
+	// Try row and column order, storing only exceptions to that prediction.
+	function byColumn(a, b) {
+		return a.bx - b.bx || a.by - b.by;
+	}
+
+	function encodeNumbers(cells) {
+		if (!cells.length) {
+			return "";
+		}
+		var max = 0;
+		for (var i = 0; i < cells.length; i++) {
+			max = Math.max(max, cells[i].qnum2);
+		}
+		var width = widthFor(max + 1);
+		var header = gamma(width + 1);
+		var literal = "";
+		function predict(ordered) {
+			var prev = -1,
+				step = 1;
+			var exceptions = "",
+				values = "";
+			for (var k = 0; k < ordered.length; k++) {
+				var n = Math.max(0, ordered[k].qnum2);
+				var miss = n !== prev + step;
+				exceptions += miss ? "1" : "0";
+				if (miss) {
+					values += bits(n, width);
+				}
+				step = n - prev;
+				prev = n;
+			}
+			return mask(exceptions) + values;
+		}
+		for (var j = 0; j < cells.length; j++) {
+			literal += bits(Math.max(0, cells[j].qnum2), width);
+		}
+		if (cells.length < 3 || !width) {
+			return header + literal;
+		}
+		var rows = "10" + predict(cells);
+		var cols = "11" + predict(cells.slice().sort(byColumn));
+		var best = rows.length <= cols.length ? rows : cols;
+		return header + (best.length <= literal.length ? best : "0" + literal);
+	}
+
+	Reader.prototype.numbers = function(cells) {
+		if (!cells.length) {
+			return;
+		}
+		var width = this.gamma() - 1;
+		if (width > 53) {
+			throw new Error("Invalid Travel Line number width");
+		}
+		var predict = cells.length >= 3 && width && this.read(1);
+		if (predict && this.read(1)) {
+			cells.sort(byColumn);
+		}
+		var exceptions = predict ? this.mask(cells.length) : "";
+		var prev = -1,
+			step = 1;
+		for (var i = 0; i < cells.length; i++) {
+			var n =
+				predict && exceptions.charAt(i) !== "1"
+					? prev + step
+					: this.read(width);
+			if (n < 0 || n >= Math.pow(2, width)) {
+				throw new Error("Invalid Travel Line sequence");
+			}
+			cells[i].qnum2 = n;
+			step = n - prev;
+			prev = n;
+		}
+	};
+
+	// Stacked flags can share positions. Separate bitmaps usually win for
+	// large single-color areas or independently scattered floors.
+	function encodeFloors(cells) {
+		var combined = layer(cells, 6, function(cell) {
+			return cell.ques || -1;
+		});
+		if (combined === "0") {
+			return "0";
+		}
+		var separate = "";
+		for (var flag = 1; flag <= TL_FLOOR_FLAGS.BAR; flag *= 2) {
+			separate += layer(cells, 0, function(cell) {
+				return cell.ques & flag ? 0 : -1;
+			});
+		}
+		return separate.length < combined.length
+			? "10" + separate
+			: "11" + combined;
+	}
+
+	function encode(bd) {
+		var outer = 2 * (bd.cols + bd.rows);
+		var offset = bd.border.length - outer;
+		var str = encodeFloors(bd.cell);
+		// A single required or blocked edge must not add type bits to
+		// every country border. The three masks only cover interior edges.
+		var inside = Array.prototype.slice.call(bd.border, 0, offset);
+		var borders = "";
+		for (var type = 1; type <= TL_BORDER_CLUES.BLOCK; type++) {
+			borders += layer(inside, 0, function(border) {
+				return border.ques === type ? 0 : -1;
+			});
+		}
+		str += borders === "000" ? "0" : "1" + borders;
+		str += layer(bd.border, 2, function(border) {
+			return border.isTravelLineBoundaryArrow() ? border.qnum - 1 : -1;
+		});
+		str += layer(bd.cross, 3, function(cross) {
+			return crossTypes.indexOf(cross.qnum);
+		});
+		var numbered = [],
+			extra = "";
+		str += layer(bd.cell, 3, function(cell) {
+			if (cell.qnum === -1) {
+				return -1;
+			}
+			if (cell.isYajilin() || cell.isCw()) {
+				extra += bits(cell.qdir, 3);
+			}
+			if (cell.isYajilin() || cell.isCw() || cell.isOrder()) {
+				numbered.push(cell);
+			}
+			var tag = cellTypes.indexOf(cell.qnum);
+			if (tag < 0 || cell.qnum === -2) {
+				extra += gamma(cell.qnum + 3);
+				return 7;
+			}
+			return tag;
+		});
+		str += extra + encodeNumbers(numbered);
+
+		function endpoint(address) {
+			if (address.oncell()) {
+				return (
+					"1" +
+					bits(address.getc().id, widthFor(bd.cell.length)) +
+					bits(address.getdir(), 3)
+				);
+			}
+			return "0" + bits(address.getid() - offset, widthFor(outer));
+		}
+		if (
+			bd.arrowin.getid() === offset &&
+			bd.arrowout.getid() === offset + (bd.cols >= 3 ? 2 : bd.cols)
+		) {
+			str += "0";
+		} else {
+			str += "1" + endpoint(bd.arrowin) + endpoint(bd.arrowout);
+		}
+		return (
+			"Z" +
+			str.replace(/.{1,6}/g, function(chunk) {
+				return alphabet.charAt(parseInt(chunk.padEnd(6, "0"), 2));
+			})
+		);
+	}
+
+	function decode(bd, data) {
+		var outer = 2 * (bd.cols + bd.rows);
+		var offset = bd.border.length - outer;
+		var reader = new Reader(data);
+		if (reader.read(1)) {
+			if (reader.read(1)) {
+				reader.layer(bd.cell, 6, function(cell, value) {
+					cell.ques = value;
+				});
+			} else {
+				for (var flag = 1; flag <= TL_FLOOR_FLAGS.BAR; flag *= 2) {
+					reader.layer(bd.cell, 0, function(cell) {
+						cell.ques |= flag;
+					});
+				}
+			}
+		}
+		if (reader.read(1)) {
+			var inside = Array.prototype.slice.call(bd.border, 0, offset);
+			for (var type = 1; type <= TL_BORDER_CLUES.BLOCK; type++) {
+				reader.layer(inside, 0, function(border) {
+					if (border.ques) {
+						throw new Error("Conflicting Travel Line borders");
+					}
+					border.ques = type;
+				});
+			}
+		}
+		reader.layer(bd.border, 2, function(border, value) {
+			border.qnum = value + 1;
+		});
+		reader.layer(bd.cross, 3, function(cross, value) {
+			cross.qnum = crossTypes[value];
+		});
+		var marked = [],
+			numbered = [];
+		reader.layer(bd.cell, 3, function(cell, value) {
+			cell.qnum = cellTypes[value];
+			marked.push(cell);
+		});
+		for (var i = 0; i < marked.length; i++) {
+			var cell = marked[i];
+			if (cell.isYajilin() || cell.isCw()) {
+				cell.qdir = reader.read(3);
+				if (cell.qdir > cell.RT) {
+					throw new Error("Invalid Travel Line direction");
+				}
+			}
+			if (cell.isYajilin() || cell.isCw() || cell.isOrder()) {
+				numbered.push(cell);
+			} else if (cell.qnum === -2) {
+				cell.qnum = reader.gamma() - 3;
+			}
+		}
+		reader.numbers(numbered);
+
+		function endpoint(address) {
+			var oncell = reader.read(1);
+			var id = reader.read(widthFor(oncell ? bd.cell.length : outer));
+			var dir = oncell ? reader.read(3) : 0;
+			if (id >= (oncell ? bd.cell.length : outer) || dir > 4) {
+				throw new Error("Invalid Travel Line endpoint");
+			}
+			address.set(oncell ? bd.cell[id] : bd.border[offset + id], dir);
+		}
+		if (reader.read(1)) {
+			endpoint(bd.arrowin);
+			endpoint(bd.arrowout);
+		} else {
+			bd.arrowin.setarrow(bd.arrowin.getb());
+			bd.arrowout.setarrow(bd.arrowout.getb());
+		}
+		if (!/^0{0,5}$/.test(reader.data.slice(reader.pos))) {
+			throw new Error("Invalid Travel Line URL padding");
+		}
+	}
+
+	return { encode: encode, decode: decode };
+})();
+
 (function(pidlist, classbase) {
 	if (typeof module === "object" && module.exports) {
 		module.exports = [pidlist, classbase];
@@ -1440,6 +1855,22 @@ var TL_BORDER_CLUES = {
 			this.relocateEndpointFromClearedBar("in", cell);
 			this.relocateEndpointFromClearedBar("out", cell);
 		},
+		normalizeLegacyFloorClues: function() {
+			var flags = {
+				1: TL_FLOOR_FLAGS.BAR,
+				2: TL_FLOOR_FLAGS.ICE,
+				5: TL_FLOOR_FLAGS.NOTOUCH,
+				6: TL_FLOOR_FLAGS.NOADJ,
+				9: TL_FLOOR_FLAGS.SLOOP
+			};
+			for (var i = 0; i < this.cell.length; i++) {
+				var cell = this.cell[i];
+				if (flags[cell.qnum]) {
+					cell.setFloorFlag(flags[cell.qnum]);
+					cell.qnum = -1;
+				}
+			}
+		},
 		getStartCell: function() {
 			return this.getEntryCell(this.arrowin);
 		},
@@ -2673,51 +3104,26 @@ var TL_BORDER_CLUES = {
 	},
 
 	Encode: {
-		decodePzpr: function() {
-			this.decodeBorder();
-			this.decodeNumber16();
-			this.decodeRequiredBorderExtras();
-			this.decodeCrossExtras();
-			this.decodeDirectedCellExtras();
-			this.decodeFloorCellExtras();
-			this.decodeBoundaryArrowExtras();
-			this.decodeInOut();
-			this.normalizeLegacyFloorClues();
-		},
 		encodePzpr: function() {
-			this.encodeBaseBorder();
-			this.encodeTravelNumber16();
-			this.encodeRequiredBorderExtras();
-			this.encodeCrossExtras();
-			this.encodeDirectedCellExtras();
-			this.encodeFloorCellExtras();
-			this.encodeBoundaryArrowExtras();
-			this.encodeInOut();
+			this.outbstr = TL_URL.encode(this.board);
 		},
-		encodeTravelNumber16: function() {
-			var bd = this.board;
-			this.genericEncodeNumber16(bd.cell.length, function(c) {
-				var qnum = bd.cell[c].qnum;
-				return qnum === 14 || qnum === 15 || qnum === 16 ? -1 : qnum;
-			});
-		},
-		encodeBaseBorder: function() {
-			var saved = [];
-			for (var i = 0; i < this.board.border.length; i++) {
-				var border = this.board.border[i];
-				if (
-					border.inside &&
-					(border.ques === TL_BORDER_CLUES.REQUIRED ||
-						border.ques === TL_BORDER_CLUES.BLOCK)
-				) {
-					saved.push([border, border.ques]);
-					border.ques = 0;
-				}
+		decodePzpr: function() {
+			if (this.outbstr.charAt(0) === "Z") {
+				TL_URL.decode(this.board, this.outbstr.substr(1));
+				this.outbstr = "";
+			} else {
+				// Older URLs have a border bitmap, number16 clues and optional
+				// slash-separated extras before the two endpoints.
+				this.decodeBorder();
+				this.decodeNumber16();
+				this.decodeRequiredBorderExtras();
+				this.decodeCrossExtras();
+				this.decodeDirectedCellExtras();
+				this.decodeFloorCellExtras();
+				this.decodeBoundaryArrowExtras();
+				this.decodeInOut();
 			}
-			this.encodeBorder();
-			for (var j = 0; j < saved.length; j++) {
-				saved[j][0].ques = saved[j][1];
-			}
+			this.board.normalizeLegacyFloorClues();
 		},
 		decodeRequiredBorderExtras: function() {
 			var barray = this.outbstr.split("/");
@@ -2745,21 +3151,6 @@ var TL_BORDER_CLUES = {
 				}
 			}
 			this.outbstr = "/" + barray.slice(2).join("/");
-		},
-		encodeRequiredBorderExtras: function() {
-			var list = [];
-			for (var i = 0; i < this.board.border.length; i++) {
-				var border = this.board.border[i];
-				if (!border.inside) {
-					continue;
-				}
-				if (border.ques === TL_BORDER_CLUES.REQUIRED) {
-					list.push(i.toString(36) + ".r");
-				} else if (border.ques === TL_BORDER_CLUES.BLOCK) {
-					list.push(i.toString(36) + ".b");
-				}
-			}
-			this.outbstr += "/" + (list.length ? list.join("+") : "-");
 		},
 		decodeCrossExtras: function() {
 			var barray = this.outbstr.split("/");
@@ -2793,186 +3184,94 @@ var TL_BORDER_CLUES = {
 			}
 			this.outbstr = "/" + barray.slice(2).join("/");
 		},
-			encodeCrossExtras: function() {
-			var list = [];
-			for (var i = 0; i < this.board.cross.length; i++) {
-				var qn = this.board.cross[i].qnum;
-				if (qn === -1) {
-					continue;
-				}
-				var code = "";
-				if (qn >= 0 && qn <= 4) {
-					code = "" + qn;
-				} else if (qn === 11) {
-					code = "a";
-				} else if (qn === 12) {
-					code = "b";
-				} else if (qn === 13) {
-					code = "c";
-				} else {
-					continue;
-				}
-				list.push(i.toString(36) + "." + code);
+		decodeDirectedCellExtras: function() {
+			var barray = this.outbstr.split("/");
+			if (barray.length <= 3) {
+				return;
 			}
-				this.outbstr += "/" + (list.length ? list.join("+") : "-");
-			},
-			decodeDirectedCellExtras: function() {
-				var barray = this.outbstr.split("/");
-				if (barray.length <= 3) {
-					return;
-				}
-				var seg = barray[1] || "-";
-				var bd = this.board;
-				if (seg !== "-") {
-					var items = seg.split("+");
-					for (var i = 0; i < items.length; i++) {
-						if (!items[i]) {
-							continue;
-						}
-						var parts = items[i].split(".");
-						var id = parseInt(parts[0], 36);
-						var cell = bd.cell[id];
-						if (!cell) {
-							continue;
-						}
-						if (parts[1] === "o") {
-							cell.qnum = 16;
-							cell.qdir = 0;
-							cell.qnum2 = parseInt(parts[2], 36);
-						} else {
-							cell.qnum = parts[1] === "y" ? 14 : 15;
-							cell.qdir = parseInt(parts[2], 10);
-							cell.qnum2 = parseInt(parts[3], 36);
-						}
-					}
-				}
-				this.outbstr = "/" + barray.slice(2).join("/");
-			},
-			encodeDirectedCellExtras: function() {
-				var list = [];
-				for (var i = 0; i < this.board.cell.length; i++) {
-					var cell = this.board.cell[i];
-					if (cell.qnum !== 14 && cell.qnum !== 15 && cell.qnum !== 16) {
+			var seg = barray[1] || "-";
+			var bd = this.board;
+			if (seg !== "-") {
+				var items = seg.split("+");
+				for (var i = 0; i < items.length; i++) {
+					if (!items[i]) {
 						continue;
 					}
-					if (cell.qnum === 16) {
-						list.push(
-							i.toString(36) +
-								".o." +
-								Math.max(cell.qnum2, 0).toString(36)
-						);
+					var parts = items[i].split(".");
+					var id = parseInt(parts[0], 36);
+					var cell = bd.cell[id];
+					if (!cell) {
+						continue;
+					}
+					if (parts[1] === "o") {
+						cell.qnum = 16;
+						cell.qdir = 0;
+						cell.qnum2 = parseInt(parts[2], 36);
 					} else {
-						list.push(
-							i.toString(36) +
-								"." +
-								(cell.qnum === 14 ? "y" : "c") +
-								"." +
-								cell.qdir +
-								"." +
-								Math.max(cell.qnum2, 0).toString(36)
-						);
+						cell.qnum = parts[1] === "y" ? 14 : 15;
+						cell.qdir = parseInt(parts[2], 10);
+						cell.qnum2 = parseInt(parts[3], 36);
 					}
 				}
-				this.outbstr += "/" + (list.length ? list.join("+") : "-");
-			},
-			decodeFloorCellExtras: function() {
-				var barray = this.outbstr.split("/");
-				if (barray.length <= 3) {
-					return;
-				}
-				var seg = barray[1] || "-";
-				var bd = this.board;
-				if (seg !== "-") {
-					var items = seg.split("+");
-					for (var i = 0; i < items.length; i++) {
-						if (!items[i]) {
-							continue;
-						}
-						var parts = items[i].split(".");
-						var id = parseInt(parts[0], 36);
-						var cell = bd.cell[id];
-						if (!cell || parts[1] !== "f") {
-							continue;
-						}
-						cell.ques = parseInt(parts[2], 36) || 0;
-					}
-				}
-				this.outbstr = "/" + barray.slice(2).join("/");
-			},
-			encodeFloorCellExtras: function() {
-				var list = [];
-				for (var i = 0; i < this.board.cell.length; i++) {
-					var cell = this.board.cell[i];
-					if (!cell.ques) {
+			}
+			this.outbstr = "/" + barray.slice(2).join("/");
+		},
+		decodeFloorCellExtras: function() {
+			var barray = this.outbstr.split("/");
+			if (barray.length <= 3) {
+				return;
+			}
+			var seg = barray[1] || "-";
+			var bd = this.board;
+			if (seg !== "-") {
+				var items = seg.split("+");
+				for (var i = 0; i < items.length; i++) {
+					if (!items[i]) {
 						continue;
 					}
-					list.push(i.toString(36) + ".f." + cell.ques.toString(36));
+					var parts = items[i].split(".");
+					var id = parseInt(parts[0], 36);
+					var cell = bd.cell[id];
+					if (!cell || parts[1] !== "f") {
+						continue;
+					}
+					cell.ques = parseInt(parts[2], 36) || 0;
 				}
-				this.outbstr += "/" + (list.length ? list.join("+") : "-");
-			},
-			decodeBoundaryArrowExtras: function() {
-				var barray = this.outbstr.split("/");
-				if (barray.length <= 3) {
-					return;
-				}
-				var seg = barray[1] || "-";
-				if (seg.substr(0, 2) !== "ba") {
-					return;
-				}
-				var bd = this.board;
-				var items = seg.substr(2);
-				if (items) {
-					items = items.split("+");
-					for (var i = 0; i < items.length; i++) {
-						if (!items[i]) {
-							continue;
-						}
-						var parts = items[i].split(".");
-						var id = parseInt(parts[0], 36);
-						var dir = parseInt(parts[1], 10);
-						if (
-							bd.border[id] &&
-							dir >= bd.border[id].UP &&
-							dir <= bd.border[id].RT
-						) {
-							bd.border[id].qnum = dir;
-						}
+			}
+			this.outbstr = "/" + barray.slice(2).join("/");
+		},
+		decodeBoundaryArrowExtras: function() {
+			var barray = this.outbstr.split("/");
+			if (barray.length <= 3) {
+				return;
+			}
+			var seg = barray[1] || "-";
+			if (seg.substr(0, 2) !== "ba") {
+				return;
+			}
+			var bd = this.board;
+			var items = seg.substr(2);
+			if (items) {
+				items = items.split("+");
+				for (var i = 0; i < items.length; i++) {
+					if (!items[i]) {
+						continue;
+					}
+					var parts = items[i].split(".");
+					var id = parseInt(parts[0], 36);
+					var dir = parseInt(parts[1], 10);
+					if (
+						bd.border[id] &&
+						dir >= bd.border[id].UP &&
+						dir <= bd.border[id].RT
+					) {
+						bd.border[id].qnum = dir;
 					}
 				}
-				this.outbstr = "/" + barray.slice(2).join("/");
-			},
-			encodeBoundaryArrowExtras: function() {
-				var list = [];
-				for (var i = 0; i < this.board.border.length; i++) {
-					var border = this.board.border[i];
-					if (border.isTravelLineBoundaryArrow()) {
-						list.push(i.toString(36) + "." + border.qnum);
-					}
-				}
-				this.outbstr += "/ba" + (list.length ? list.join("+") : "");
-			},
-			normalizeLegacyFloorClues: function() {
-				for (var i = 0; i < this.board.cell.length; i++) {
-					var cell = this.board.cell[i];
-					if (cell.qnum === 1) {
-						cell.setFloorFlag(TL_FLOOR_FLAGS.BAR);
-						cell.qnum = -1;
-					} else if (cell.qnum === 2) {
-						cell.setFloorFlag(TL_FLOOR_FLAGS.ICE);
-						cell.qnum = -1;
-					} else if (cell.qnum === 5) {
-						cell.setFloorFlag(TL_FLOOR_FLAGS.NOTOUCH);
-						cell.qnum = -1;
-					} else if (cell.qnum === 6) {
-						cell.setFloorFlag(TL_FLOOR_FLAGS.NOADJ);
-						cell.qnum = -1;
-					} else if (cell.qnum === 9) {
-						cell.setFloorFlag(TL_FLOOR_FLAGS.SLOOP);
-						cell.qnum = -1;
-					}
-				}
-			},
-			decodeInOut: function() {
+			}
+			this.outbstr = "/" + barray.slice(2).join("/");
+		},
+		decodeInOut: function() {
 			var barray = this.outbstr.split("/");
 			var bd = this.board;
 			var idoffset = 2 * bd.cols * bd.rows - bd.cols - bd.rows;
@@ -2992,26 +3291,6 @@ var TL_BORDER_CLUES = {
 				return;
 			}
 			address.setid((+token || 0) + idoffset);
-		},
-		encodeInOut: function() {
-			var bd = this.board;
-			var idoffset = 2 * bd.cols * bd.rows - bd.cols - bd.rows;
-			this.outbstr +=
-				"/" +
-				this.encodeEndpointState(bd.arrowin, idoffset) +
-				"/" +
-				this.encodeEndpointState(bd.arrowout, idoffset);
-		},
-		encodeEndpointState: function(address, idoffset) {
-			if (address.oncell()) {
-				return (
-					"c" +
-					address.getc().id.toString(36) +
-					"." +
-					address.getdir()
-				);
-			}
-			return "" + (address.getid() - idoffset);
 		}
 	},
 	FileIO: {
@@ -3069,7 +3348,7 @@ var TL_BORDER_CLUES = {
 					cross.qnum = +ca;
 				}
 			});
-			this.normalizeLegacyFloorClues();
+			this.board.normalizeLegacyFloorClues();
 			this.decodeBorderArrowAns();
 		},
 		encodeData: function() {

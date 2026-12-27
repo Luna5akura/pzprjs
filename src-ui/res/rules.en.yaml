@@ -418,3 +418,39 @@ uniqnurikabe: "Shade some cells to form a single connected wall (Nurikabe rules)
 2. Each island (group of connected unshaded cells) contains exactly one number, which equals the size of the island.
 3. The wall is connected.
 4. Every island has a different shape. Shapes that are rotations or reflections of each other are considered the same."
+
+travelline:
+  title: Travel Line rules
+  intro: |-
+    Draw one continuous path from IN to OUT, connecting the centers of neighboring cells horizontally or vertically. Use every line segment in this path. Do not branch, leave loose ends or retrace an edge. You may skip cells unless a clue requires a visit.
+    Crossings are allowed only on ice and clockwise floors. Go straight on both passes. A cell can have several floor colors and a symbol. All their rules apply together.
+    Try drawing on the example. Both the black pearl at the bottom left and the small black dot at the bottom right require a turn. The pearl also requires a straight pass through the cells on either side of the turn.
+  clues:
+    Endpoints and borders:
+      arrow: [IN and OUT, "Enter and leave in the directions shown. When an arrow is on a gray cell, that cell is an endpoint with just one connecting segment."]
+      border: [Border, "The path cannot cross this edge. Either neighboring cell can still be visited from another side."]
+      country: [Country border, "Visit at least one of the two cells sharing this edge. Crossing the edge is optional."]
+      travel-required: [Required line, "The purple segment is already part of the path. Connect it to the rest of the route."]
+      travel-boundary-arrow: [Boundary arrow, "Cross the marked edge in the arrow’s direction. An arrow on the frame applies to the first two cells in line with it. For example, a down arrow at the top requires a step from the first row to the second."]
+    Cells and floors:
+      bar: [Bar, "Skip gray cells unless they are marked IN or OUT. Gray cells are also excluded from Yajilin counts."]
+      travel-ice: [Ice, "Go straight when visiting a light blue cell. A horizontal and a vertical pass may cross here."]
+      travel-cwfloor: [Clockwise floor, "When traveling from IN to OUT, go straight or turn right on purple cells. Two straight passes may cross."]
+      travel-sloop: [Sloop, "Visit every light green cell. You may go straight or turn."]
+      travel-notouch: [Notouch, "If the path visits two pink cells sharing an edge, it must connect them directly across that edge."]
+      travel-noadj: [Noadj, "Visit at least one cell in each pair of yellow cells sharing an edge. Diagonal pairs are unrestricted."]
+    Pearls and dots:
+      travel-white: [White pearl, "Go straight through the large white circle. Turn in the cell just before or just after it, or both. At a crossing, apply this rule to each pass separately."]
+      travel-black: [Black pearl, "Turn at the large black circle. Go straight in the cells immediately before and after it."]
+      travel-dotw: [White dot, "Pass straight through the small white dot once. It places no conditions on neighboring cells."]
+      travel-dotb: [Black dot, "Turn at the small black dot. It places no conditions on neighboring cells."]
+    Arrow numbers and order:
+      travel-yajilin: [Yajilin, "The path may visit the clue cell. The black number counts unvisited cells in the arrow’s direction, starting with the next cell and continuing to the edge. Skip gray cells and keep counting beyond them."]
+      travel-cw: [Castle wall, "The path may visit the clue cell. The blue number counts path segments along the ray from the clue toward the edge. Count one per connected pair of adjacent cells. Ignore perpendicular segments."]
+      travel-order: [Order, "Visit every letter exactly once in increasing order from IN to OUT. Skip any letters missing from the puzzle."]
+    Grid intersections:
+      travel-slither: [Slither, "A number from 0 to 4 counts the edges incident to this intersection that the path crosses."]
+      travel-div1: [Divide 1 · Red, "Follow grid edges between intersections. An edge crossed by the path, a Country border or a blocked edge stops you. From a red dot you must be unable to reach green or blue dots."]
+      travel-div2: [Divide 2 · Green, "Use the same regions of intersections. A region with a green dot may contain other green dots, but no red or blue dots."]
+      travel-div3: [Divide 3 · Blue, "A region with a blue dot cannot contain red or green dots. Dots of one color may be in separate regions. Regions may have no dots."]
+  examples: Example paths

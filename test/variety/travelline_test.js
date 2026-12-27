@@ -277,18 +277,149 @@ describe("Variety:travelline", function() {
 		assert.equal(board2.arrowout.getid(), board.arrowout.getid());
 	});
 
-	it("exports and reloads explicit border and required-line URL extras", function() {
-		var puzzle = new pzpr.Puzzle().open("travelline/3/3");
-		puzzle.board.getb(2, 1).setQues(3);
-		puzzle.board.getb(2, 3).setQues(2);
-
+	it("reads legacy URL extras and re-exports all clues in a compact URL", function() {
+		var legacy =
+			"travelline/5/4/8000000i4u7/0.b+2.r/0.0+4.1+8.2+c.3+g.4+k.a+o.b+s.c/" +
+			"0.y.4.0+1.c.1.1f+2.o.bo/0.f.1r/ba2.4+1c.3/c0.4/16";
+		var puzzle = new pzpr.Puzzle().open(legacy);
 		var url = puzzle.getURL();
-		assert(url.indexOf(".b") >= 0);
-		assert(url.indexOf(".r") >= 0);
-
+		assert(url.split("?")[1].length < legacy.length / 2);
+		assert(/^Z[A-Za-z0-9_-]+$/.test(pzpr.parser.parseURL(url).body));
 		var reloaded = new pzpr.Puzzle().open(url);
-		assert.equal(reloaded.board.getb(2, 1).ques, 3);
-		assert.equal(reloaded.board.getb(2, 3).ques, 2);
+		var bd = reloaded.board;
+		assert.deepStrictEqual(
+			[bd.border[0].ques, bd.border[1].ques, bd.border[2].ques],
+			[3, 1, 2]
+		);
+		assert.equal(bd.border[2].qnum, bd.border[2].RT);
+		assert.equal(bd.border[48].qnum, bd.border[48].LT);
+		assert.equal(bd.cell[0].ques, 63);
+		assert.equal(bd.cell[0].qnum2, 0);
+		assert.equal(bd.cell[1].qnum2, 51);
+		assert.equal(bd.cell[2].qnum2, 420);
+		assert.equal(bd.arrowin.getc().id, 0);
+		assert.equal(bd.arrowin.getdir(), bd.cell[0].RT);
+		assert.equal(bd.arrowout.getid(), 47);
+		[0, 1, 2, 3, 4, 11, 12, 13].forEach(function(value, i) {
+			assert.equal(bd.cross[i * 4].qnum, value);
+		});
+		assert.equal(reloaded.getFileData(), puzzle.getFileData());
+		assert.equal(reloaded.getURL(), url);
+	});
+
+	it("loads pre-extras floor codes and URLs predating boundary arrows", function() {
+		var old = new pzpr.Puzzle().open("travelline/5/1/012569/0/2");
+		[32, 1, 2, 4, 8].forEach(function(flag, i) {
+			assert.equal(old.board.cell[i].ques, flag);
+			assert.equal(old.board.cell[i].qnum, -1);
+		});
+		var legacy =
+			"travelline/4/4/000000v/-/-/-/0.f.1+1.f.1+3.f.1+5.f.1+6.f.1+8.f.1+b.f.1+c.f.1+d.f.1/0/2";
+		var puzzle = new pzpr.Puzzle().open(legacy);
+		assert.equal(pzpr.parser.parseURL(puzzle.getURL()).body, "ZrWnAA");
+		assert.equal(
+			new pzpr.Puzzle().open("travelline/4/4/ZrWnAA").getFileData(),
+			puzzle.getFileData()
+		);
+	});
+
+	it("skips empty layers and packs sparse, repeated and sequential clues", function() {
+		var puzzle = new pzpr.Puzzle().open("travelline/20/20");
+		var bd = puzzle.board;
+		assert.equal(pzpr.parser.parseURL(puzzle.getURL()).body, "ZA");
+		bd.border[759].setQues(3);
+		bd.cross[440].setQnum(0);
+		bd.cell[399].setFloorFlag(16);
+		assert(pzpr.parser.parseURL(puzzle.getURL()).body.length < 20);
+		[false, true].forEach(function(byColumn) {
+			for (var i = 0; i < bd.cell.length; i++) {
+				bd.cell[i].ques = i < 300 ? 9 : 0;
+				bd.cell[i].qnum = 16;
+				bd.cell[i].qnum2 = byColumn ? (i % 20) * 20 + Math.floor(i / 20) : i;
+			}
+			bd.cell[201].qnum2 = 777;
+			var url = puzzle.getURL();
+			assert(pzpr.parser.parseURL(url).body.length < 40);
+			var reloaded = new pzpr.Puzzle().open(url);
+			assert.equal(reloaded.getFileData(), puzzle.getFileData());
+			assert.equal(reloaded.getURL(), url);
+		});
+	});
+
+	it("keeps answers and pencil marks out of compact problem links", function() {
+		var puzzle = new pzpr.Puzzle().open("travelline/2/3");
+		puzzle.board.cell[0].setQnum(14);
+		puzzle.board.cell[0].setQnum2(0);
+		var url = puzzle.getURL();
+		puzzle.board.cell[1].setQsub(2);
+		puzzle.board.border[0].setLine();
+		puzzle.board.border[1].setPeke();
+		assert.equal(puzzle.getURL(), url);
+		var restored = new pzpr.Puzzle().open(url).board;
+		assert.equal(restored.cell[0].qdir, 0);
+		assert.equal(restored.cell[0].qnum2, 0);
+		assert.equal(restored.arrowout.getid(), puzzle.board.arrowout.getid());
+	});
+
+	it("keeps mixed border clues compact on a dense country map", function() {
+		var puzzle = new pzpr.Puzzle().open("travelline/20/20");
+		var borders = puzzle.board.border;
+		for (var i = 1; i < borders.length && borders[i].inside; i += 2) {
+			borders[i].ques = 1;
+		}
+		var length = puzzle.getURL().length;
+		borders[0].ques = 2;
+		borders[2].ques = 3;
+		var url = puzzle.getURL();
+		assert(url.length < length + 10);
+		var reloaded = new pzpr.Puzzle().open(url);
+		assert.equal(reloaded.getFileData(), puzzle.getFileData());
+	});
+
+	it("rejects a truncated or invalid compact URL", function() {
+		["ZrWnAA!", "ZrWnA", "ZAA"].forEach(function(body) {
+			assert.throws(function() {
+				new pzpr.Puzzle().open("travelline/4/4/" + body);
+			}, /Travel Line/);
+		});
+	});
+
+	it("covers every clue in the rules and loads both example paths", function() {
+		var rules, sample;
+		var debug = {
+			addRules: function(pid, data) {
+				rules = data;
+			},
+			addDebugData: function(pid, data) {
+				sample = data;
+			}
+		};
+		var file = require.resolve("../../dist/js/pzpr-samples/travelline.js");
+		require("vm").runInNewContext(require("fs").readFileSync(file, "utf8"), {
+			ui: { debug: debug }
+		});
+		var puzzle = new pzpr.Puzzle().open("travelline/" + sample.url);
+		var modes = puzzle.mouse.inputModes.edit.filter(function(mode) {
+			return mode !== "clear" && mode !== "info-line";
+		});
+		assert.equal(rules.length, 3);
+		rules.forEach(function(language) {
+			var groups = language.rules.clues;
+			var keys = [];
+			Object.keys(groups).forEach(function(group) {
+				Object.keys(groups[group]).forEach(function(mode) {
+					var clue = groups[group][mode];
+					assert(clue[0] && clue[1], mode);
+					keys.push(mode);
+				});
+			});
+			assert.deepStrictEqual(keys.sort(), modes.slice().sort());
+		});
+		sample.failcheck.forEach(function(example) {
+			var path = new pzpr.Puzzle().open(example[1]);
+			assert.equal(path.check(true)[0], example[0]);
+			assert.equal(path.getURL(), puzzle.getURL());
+		});
 	});
 
 	it("edits and round-trips boundary arrow clues", function() {

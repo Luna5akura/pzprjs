@@ -19,11 +19,15 @@ html {
 }
 .langoption {
   cursor: pointer;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  padding: 0 .25em;
 }
-.language-en .langoption[lang=en] {
-  font-weight: bold;
-}
-.language-ja .langoption[lang=ja] {
+.language-en .langoption[lang=en],
+.language-ja .langoption[lang=ja],
+.language-zh .langoption[lang=zh] {
   font-weight: bold;
 }
 h1 {
@@ -68,32 +72,111 @@ div + h1 {
   padding-bottom: 0.5em;
 }
 
-.rule-msg p {
-  display: none;
-}
-
 .rule-msg p.history {
   font-size: small;
 }
 
-.language-en .rule-msg p[lang=en] {
-  display: block;
-}
-
-.language-ja .rule-msg p[lang=ja] {
-  display: block;
-}
-
-.error-msg span {
+.localized {
   display: none;
 }
 
-.language-en .error-msg span[lang=en] {
+.language-en .localized[lang=en],
+.language-ja .localized[lang=ja],
+.language-zh .localized[lang=zh] {
   display: block;
 }
 
-.language-ja .error-msg span[lang=ja] {
-  display: block;
+.with-guide {
+  max-width: 62rem;
+  margin: 1.5rem auto;
+  padding: 0 1rem;
+  line-height: 1.55;
+}
+.with-guide .langswitch {
+  position: static;
+  float: right;
+}
+.with-guide h1 {
+  font-size: 1.3rem;
+}
+.with-guide .player, .with-guide .testcase {
+  clear: both;
+  align-items: center;
+  margin: 0;
+  padding: .5rem;
+}
+.with-guide .testcase + .testcase {
+  margin-top: .5rem;
+}
+.clue-guide h2 {
+  font-size: 1.05rem;
+  margin: 1.6rem 0 .4rem;
+}
+.clue-guide dl {
+  margin: 0;
+}
+.clue-guide dl > div {
+  border-top: 1px solid #ddd;
+  padding: .6rem 0;
+}
+.clue-guide dt {
+  display: flex;
+  align-items: baseline;
+  font-weight: bold;
+}
+.clue-guide dt::before {
+  content: "";
+  width: 1.4rem;
+  height: 1.4rem;
+  margin: .08rem 1rem 0 .1rem;
+  line-height: 1.4rem;
+  background-color: var(--floor, transparent);
+  text-align: center;
+  align-self: flex-start;
+  flex: none;
+  font-weight: normal;
+}
+[data-clue="arrow"] dt::before { content: "IN"; }
+[data-clue="border"] dt::before { content: "┃"; }
+[data-clue="country"] dt::before { content: "┃"; color: #666; }
+[data-clue="travel-required"] dt::before { content: "━"; color: #7b3ff2; }
+[data-clue="travel-boundary-arrow"] dt::before { content: "➜"; }
+[data-clue="bar"] { --floor: #cbcbcb; }
+[data-clue="travel-ice"] { --floor: #a3d8ff; }
+[data-clue="travel-cwfloor"] { --floor: #d6bfff; }
+[data-clue="travel-sloop"] { --floor: #d2ffd2; }
+[data-clue="travel-notouch"] { --floor: #f6cfcf; }
+[data-clue="travel-noadj"] { --floor: #ffeb99; }
+[data-clue="travel-white"] dt::before { content: "◯"; }
+[data-clue="travel-black"] dt::before { content: "⬤"; }
+[data-clue="travel-dotw"] dt::before { content: "◦"; }
+[data-clue="travel-dotb"] dt::before { content: "•"; }
+[data-clue="travel-yajilin"] dt::before { content: "2→"; }
+[data-clue="travel-cw"] dt::before { content: "2→"; color: #0060c0; }
+[data-clue="travel-order"] dt::before { content: "A"; }
+[data-clue="travel-slither"] dt::before { content: "3"; }
+[data-clue="travel-div1"] dt::before { content: "●"; color: #d04a4a; }
+[data-clue="travel-div2"] dt::before { content: "●"; color: #3f8c4f; }
+[data-clue="travel-div3"] dt::before { content: "●"; color: #4d6fd0; }
+.clue-guide dd {
+  margin: 0;
+}
+@media (min-width: 700px) {
+  .clue-guide dl > div {
+    display: grid;
+    grid-template-columns: 15rem 1fr;
+    column-gap: 1rem;
+  }
+}
+@media (max-width: 699px) {
+  .with-guide .langswitch {
+    float: none;
+    text-align: right;
+  }
+  .with-guide .canvas {
+    display: block;
+    margin: 0 auto;
+  }
 }
 </style>
 
@@ -128,6 +211,58 @@ pzpr.on("load", function(){
   }
 
   var failcheck, url, info;
+  var langs = ['en', 'ja'];
+
+  function selectLanguage(lang) {
+    document.body.classList.remove('language-en', 'language-ja', 'language-zh', 'language-all');
+    document.body.classList.add('language-' + lang);
+    document.documentElement.lang = lang;
+    var title = info[langs.indexOf(lang)].rules.title;
+    if (title) { document.title = title; }
+  }
+
+  function element(parent, tag, text, lang) {
+    var el = document.createElement(tag);
+    if (lang) {
+      el.lang = lang;
+      el.className = 'localized';
+    }
+    el.textContent = text || '';
+    parent.appendChild(el);
+    return el;
+  }
+
+  function heading(field, fallback) {
+    var h = element(document.body, 'h1');
+    if (info[0].rules[field]) {
+      langs.forEach(function(lang, i) {
+        element(h, 'span', info[i].rules[field], lang);
+      });
+    } else {
+      h.textContent = fallback;
+    }
+  }
+
+  function renderClues() {
+    if (!info[0].rules.clues) { return; }
+    langs.forEach(function(lang, i) {
+      var groups = info[i].rules.clues;
+      var guide = element(document.body, 'div', '', lang);
+      guide.classList.add('clue-guide');
+      Object.keys(groups).forEach(function(group) {
+        element(guide, 'h2', group);
+        var dl = element(guide, 'dl');
+        Object.keys(groups[group]).forEach(function(mode) {
+          var clue = groups[group][mode];
+          var row = element(dl, 'div');
+          row.dataset.clue = mode;
+          element(row, 'dt', clue[0]);
+          element(row, 'dd', clue[1]);
+        });
+      });
+    });
+  }
+
   window.ui = {};
   window.ui.debug = {};
   window.ui.debug.addDebugData = function(pid, data){
@@ -136,18 +271,23 @@ pzpr.on("load", function(){
   };
   window.ui.debug.addRules = function(pid, newrules) {
     info = newrules;
-    if(!info[1].rules) {
+    var lang = pzpr.lang;
+    if (info[2]) {
+      langs.push('zh');
+      document.getElementById('zh-option').hidden = false;
+      if (/^zh/i.test(navigator.language)) { lang = 'zh'; }
+    }
+    if (info[0].rules.clues) { document.body.classList.add('with-guide'); }
+    if (!info[1].rules) {
       document.body.classList.add('language-en', 'language-ja', 'language-all');
     } else {
-      document.body.classList.remove('language-all');
-      document.body.classList.add('language-' + pzpr.lang);
+      selectLanguage(lang);
     }
-  }
+  };
 
   document.querySelectorAll(".langoption").forEach(function(langb) {
     langb.addEventListener("click", function() {
-      document.body.classList.remove('language-en', 'language-ja', 'language-all');
-      document.body.classList.add('language-' + langb.getAttribute("lang"));
+      selectLanguage(langb.lang);
     });
   });
 
@@ -155,45 +295,33 @@ pzpr.on("load", function(){
 
   var _script = document.createElement('script');
   _script.type = 'text/javascript';
-  _script.src = datadir+'/'+pid+'.js';
+  _script.src = datadir+'/'+pid+'.js?' + pzpr.version;
   _script.onload = function(){
     var body = document.getElementsByTagName('body')[0];
 
-    var heading = document.createElement('h1');
-    heading.textContent = "Rules / ルール";
-    body.appendChild(heading);
+    heading('title', 'Rules / ルール');
     var player = document.createElement('div');
     player.className = 'player';
     body.appendChild(player);
     render(player, url, 'player', function(puzzle){
       var rulediv = document.createElement('div');
       rulediv.className = 'rule-msg';
-      var langs = info[1].rules ? ['en', 'ja'] : ['en'];
-      for(var i in langs) {
-        var ruletext = info[i].rules.split("\n");
-        ruletext.forEach(function(r) {
-          var span = document.createElement('p');
-          span.setAttribute('lang', langs[i]);
-          span.textContent = r;
-          rulediv.appendChild(span);
+      langs.forEach(function(lang, i) {
+        if (lang === 'ja' && !info[i].rules) { return; }
+        var rules = info[i].rules;
+        (rules.intro || rules).split("\n").forEach(function(r) {
+          if (r) { element(rulediv, 'p', r, lang); }
         });
-
-        var historytext = info[i].history.split("\n");
-        historytext.forEach(function(r) {
-          var span = document.createElement('p');
-          span.setAttribute('lang', langs[i]);
-          span.classList.add("history");
-          span.textContent = r;
-          rulediv.appendChild(span);
+        info[i].history.split("\n").forEach(function(r) {
+          if (r) { element(rulediv, 'p', r, lang).classList.add('history'); }
         });
-      }
+      });
       player.id = "rules";
       player.appendChild(rulediv);
     });
 
-    heading = document.createElement('h1');
-    heading.textContent = "Example errors / 誤答例";
-    body.appendChild(heading);
+    renderClues();
+    heading('examples', 'Example errors / 誤答例');
 
     var foundcodes = {};
     failcheck.forEach(function(data){
@@ -209,12 +337,10 @@ pzpr.on("load", function(){
         label.textContent = (failcode.complete?'OK':'NG') + ':';
         var error = document.createElement('div');
         error.className = 'error-msg';
-        var langs = ['en', 'ja'];
-        langs.forEach(function(lang){
-          var span = document.createElement('span');
-          span.setAttribute('lang', lang);
-          span.textContent =  failcode.gettext(lang);
-          error.appendChild(span);
+        langs.forEach(function(lang, i) {
+          var messages = info[i].rules.messages || {};
+          var message = messages[failcode[0] || 'complete'] || failcode.gettext(lang);
+          element(error, 'span', message, lang);
         });
 
         var c = failcode.lastcode || "complete"
@@ -239,8 +365,9 @@ pzpr.on("load", function(){
 </head>
 <body class="language-all">
   <div class="langswitch">
-    <span class="langoption" lang="en">English</span> /
-    <span class="langoption" lang="ja">日本語</span>
+    <button class="langoption" lang="en">English</button> /
+    <button class="langoption" lang="ja">日本語</button>
+    <span id="zh-option" hidden>/ <button class="langoption" lang="zh">中文</button></span>
   </div>
 </body>
 </html>
