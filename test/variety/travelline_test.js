@@ -994,24 +994,26 @@ describe("Variety:travelline", function() {
 		assert.equal(cell.qsub, 0);
 	});
 
-	it("hides stale slither text when a cross clue changes to divide", function() {
+	it("draws a white circle behind slither numbers and hides both when changed or cleared", function() {
 		var puzzle = new pzpr.Puzzle().open("travelline/3/3");
 		var graphic = puzzle.painter;
 		var cross = puzzle.board.getx(0, 0);
+		var background = "x_slither_bg_" + cross.id;
+		var number = "x_slither_" + cross.id;
+		var divide = "x_divide_" + cross.id;
 		var calls = [];
 		var g = {
 			vid: "",
 			fillStyle: null,
 			strokeStyle: null,
 			shapeCircle: function() {
-				calls.push(["circle", this.vid]);
+				calls.push(["circle", this.vid, this.fillStyle, this.strokeStyle]);
 			},
 			vhide: function() {
 				calls.push(["hide", this.vid]);
 			}
 		};
 
-		cross.setQnum(12);
 		graphic.range = { crosses: [cross] };
 		graphic.context = g;
 		graphic.vinc = function() {
@@ -1021,17 +1023,31 @@ describe("Variety:travelline", function() {
 			calls.push([text, g.vid]);
 		};
 
+		cross.setQnum(0);
 		graphic.drawCrossClues();
+		assert.deepEqual(calls, [
+			["circle", background, "white", "black"],
+			["0", number],
+			["hide", divide]
+		]);
 
-		assert(calls.some(function(entry) {
-			return entry[0] === "hide" && entry[1] === "x_slither_" + cross.id;
-		}));
-		assert(calls.some(function(entry) {
-			return entry[0] === "circle" && entry[1] === "x_divide_" + cross.id;
-		}));
-		assert(!calls.some(function(entry) {
-			return entry[0] === "0" || entry[0] === "1" || entry[0] === "2" || entry[0] === "3" || entry[0] === "4";
-		}));
+		calls = [];
+		cross.setQnum(12);
+		graphic.drawCrossClues();
+		assert.deepEqual(calls, [
+			["hide", background],
+			["hide", number],
+			["circle", divide, "#3f8c4f", "black"]
+		]);
+
+		calls = [];
+		cross.setQnum(-1);
+		graphic.drawCrossClues();
+		assert.deepEqual(calls, [
+			["hide", background],
+			["hide", number],
+			["hide", divide]
+		]);
 	});
 
 	it("hides stale point markers when a cell clue changes from dot to pearl", function() {

@@ -2166,6 +2166,7 @@ var TL_URL = (function() {
 	Graphic: {
 		irowake: true,
 		gridcolor_type: "LIGHT",
+		margin: 0.35,
 		icecolor: "rgb(163, 216, 255)",
 		castleWallClueColor: "rgb(0, 96, 192)",
 		travellineSolverLineColor: "rgba(64, 128, 255, 0.55)",
@@ -2186,11 +2187,11 @@ var TL_URL = (function() {
 			this.drawBorderAuxDir();
 			this.drawMBs();
 			this.drawCellClues();
-			this.drawCrossClues();
 			this.drawBorderArrows();
 			this.drawTravelLineBoundaryArrows();
 			this.drawChassis();
 			this.drawBoxBorders(true);
+			this.drawCrossClues();
 			this.drawTarget();
 			this.drawInOut();
 		},
@@ -2206,7 +2207,7 @@ var TL_URL = (function() {
 					cols += 1.2;
 				}
 			} else {
-				cols += 1.4;
+				cols += 1;
 			}
 			return cols;
 		},
@@ -2221,7 +2222,7 @@ var TL_URL = (function() {
 					rows += 0.7;
 				}
 			} else {
-				rows += 1.4;
+				rows += 1;
 			}
 			return rows;
 		},
@@ -2602,28 +2603,31 @@ var TL_URL = (function() {
 				var py = cross.by * this.bh;
 				var divideType = cross.getDivideType();
 
-				g.vid = "x_slither_" + cross.id;
+				g.vid = "x_slither_bg_" + cross.id;
 				if (cross.isSlither()) {
+					g.fillStyle = "white";
+					g.strokeStyle = this.quescolor;
+					g.shapeCircle(px, py, this.cw * 0.25);
+					g.vid = "x_slither_" + cross.id;
 					g.fillStyle = this.quescolor;
 					this.disptext("" + cross.qnum, px, py, { ratio: 0.45 });
-					g.vid = "x_divide_" + cross.id;
+				} else {
 					g.vhide();
-				} else if (divideType > 0) {
 					g.vid = "x_slither_" + cross.id;
 					g.vhide();
+				}
+
+				g.vid = "x_divide_" + cross.id;
+				if (divideType > 0) {
 					var colors = {
 						1: "#d04a4a",
 						2: "#3f8c4f",
 						3: "#4d6fd0"
 					};
-					g.vid = "x_divide_" + cross.id;
 					g.fillStyle = colors[divideType];
 					g.strokeStyle = this.quescolor;
 					g.shapeCircle(px, py, this.cw * 0.12);
 				} else {
-					g.vid = "x_slither_" + cross.id;
-					g.vhide();
-					g.vid = "x_divide_" + cross.id;
 					g.vhide();
 				}
 			}
