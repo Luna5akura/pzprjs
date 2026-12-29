@@ -2174,7 +2174,6 @@ var TL_URL = (function() {
 		drawSolverOverlayInPaintPost: false,
 
 		paint: function() {
-			this._travelLineColorMap = null;
 			this.drawBGCells();
 			this.drawGrid();
 			this.drawBorders();
@@ -2363,118 +2362,10 @@ var TL_URL = (function() {
 			}
 			return null;
 		},
-		getTravelLineConnectedBorders: function(cell, border) {
-			var adb = cell.adjborder;
-			var lines = [];
-			var dirs = ["top", "bottom", "left", "right"];
-			for (var i = 0; i < dirs.length; i++) {
-				var b = adb[dirs[i]];
-				if (b.isLine()) {
-					lines.push(b);
-				}
-			}
-			if (cell.lcnt === 2) {
-				return lines.filter(function(other) {
-					return other !== border;
-				});
-			}
-			if (cell.lcnt === 4 && (cell.isIce() || cell.isCwFloor())) {
-				if (border === adb.top) {
-					return adb.bottom.isLine() ? [adb.bottom] : [];
-				}
-				if (border === adb.bottom) {
-					return adb.top.isLine() ? [adb.top] : [];
-				}
-				if (border === adb.left) {
-					return adb.right.isLine() ? [adb.right] : [];
-				}
-				if (border === adb.right) {
-					return adb.left.isLine() ? [adb.left] : [];
-				}
-				return [];
-			}
-			return lines.filter(function(other) {
-				return other !== border;
-			});
-		},
-		getTravelLineColorMap: function() {
-			if (this._travelLineColorMap) {
-				return this._travelLineColorMap;
-			}
-			var bd = this.board;
-			var map = {};
-			var visited = {};
-			for (var i = 0; i < bd.border.length; i++) {
-				var start = bd.border[i];
-				if (!start.isLine() || visited[start.id]) {
-					continue;
-				}
-				var queue = [start];
-				var component = [];
-				visited[start.id] = true;
-				var head = 0;
-				while (head < queue.length) {
-					var border = queue[head++];
-					component.push(border);
-					for (var s = 0; s < 2; s++) {
-						var cell = border.sidecell[s];
-						if (cell.isnull || cell.lcnt === 0) {
-							continue;
-						}
-						var nexts = this.getTravelLineConnectedBorders(cell, border);
-						for (var n = 0; n < nexts.length; n++) {
-							var next = nexts[n];
-							if (!visited[next.id]) {
-								visited[next.id] = true;
-								queue.push(next);
-							}
-						}
-					}
-				}
-				component.sort(function(a, b) {
-					return a.id - b.id;
-				});
-				var color = null;
-				for (var c = 0; c < component.length; c++) {
-					if (component[c].path && component[c].path.color) {
-						color = component[c].path.color;
-						break;
-					}
-				}
-				if (!color) {
-					color = this.getNewLineColor();
-				}
-				for (var j = 0; j < component.length; j++) {
-					map[component[j].id] = color;
-				}
-			}
-			this._travelLineColorMap = map;
-			return map;
-		},
 		getLineColor: function(border) {
 			if (border.isRequiredLine && border.isRequiredLine()) {
 				this.addlw = -this.lw / 3;
 				return (border.error || border.qinfo) === 1 ? this.errlinecolor : "#7b3ff2";
-			}
-			if (border.isLine() && this.puzzle.execConfig("irowake")) {
-				var info = border.error || border.qinfo;
-				if (border.trial) {
-					this.addlw = -this.lm;
-				} else if (info === 1) {
-					this.addlw = 1;
-				} else {
-					this.addlw = 0;
-				}
-				if (info === 1) {
-					return this.errlinecolor;
-				}
-				if (info === -1) {
-					return this.noerrcolor;
-				}
-				return (
-					this.getTravelLineColorMap()[border.id] ||
-					(border.trial ? this.linetrialcolor : this.linecolor)
-				);
 			}
 			return this.common.getLineColor.call(this, border);
 		},

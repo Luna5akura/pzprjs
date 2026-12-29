@@ -350,12 +350,6 @@ function setStatus(message) {
 		controls.status.textContent = message;
 		controls.status.title = message;
 	}
-	if (
-		window.ui &&
-		typeof ui.scheduleControlPanelHeightStabilize === "function"
-	) {
-		ui.scheduleControlPanelHeightStabilize();
-	}
 }
 
 function getControls() {
@@ -2046,12 +2040,6 @@ function refreshVisibility() {
 	uiControls.panel.style.display = supported ? "flex" : "none";
 	if (supported && !isApplying && !hasSolverState) {
 		setStatus(getMessages().idle);
-	}
-	if (
-		window.ui &&
-		typeof ui.scheduleControlPanelHeightStabilize === "function"
-	) {
-		ui.scheduleControlPanelHeightStabilize();
 	}
 }
 

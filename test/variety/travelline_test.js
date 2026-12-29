@@ -903,7 +903,80 @@ describe("Variety:travelline", function() {
 		assert.equal(border.isLine(), false);
 	});
 
-	it("treats required lines as immutable black path segments", function() {
+	it("colors paths through the IN and OUT borders", function() {
+		var puzzle = new pzpr.Puzzle().open("travelline/5/4");
+		var board = puzzle.board;
+		puzzle.setMode("play");
+		puzzle.setConfig("irowake", true);
+		puzzle.mouse.inputPath("left", 1, -1, 1, 3, 5, 3, 5, -1);
+
+		var path = board.getb(2, 3).path;
+		assert.strictEqual(board.arrowin.getb().path, path);
+		assert.strictEqual(board.arrowout.getb().path, path);
+		assert.equal(puzzle.painter.getLineColor(board.arrowin.getb()), path.color);
+		assert.equal(puzzle.painter.getLineColor(board.arrowout.getb()), path.color);
+		puzzle.toBuffer("svg", 0, 36);
+	});
+
+	it("repaints both ends of a line when joining, splitting and recoloring paths", function() {
+		var puzzle = new pzpr.Puzzle().open("travelline/8/3");
+		var graphic = puzzle.painter;
+		var canvas = pzpr.Candle.document.createElement("div");
+		pzpr.Candle.start(canvas, "svg");
+		graphic.context = canvas.getContext("2d");
+		graphic.resizeCanvasByCellSize(36);
+		graphic.unsuspend();
+		puzzle.setMode("play");
+		puzzle.setConfig("irowake", true);
+
+		var left = puzzle.board.getb(2, 3);
+		var right = puzzle.board.getb(14, 3);
+		function fill(border) {
+			return graphic.context.elements["b_line_" + border.id].getAttribute("fill");
+		}
+		function checkColors() {
+			assert.equal(fill(left), left.path.color);
+			assert.equal(fill(right), right.path.color);
+		}
+
+		puzzle.mouse.inputPath("left", 1, 3, 5, 3);
+		puzzle.mouse.inputPath("left", 9, 3, 15, 3);
+		checkColors();
+		puzzle.mouse.inputPath("left", 5, 3, 9, 3);
+		assert.strictEqual(left.path, right.path);
+		checkColors();
+		puzzle.mouse.inputPath("left", 7, 3, 9, 3);
+		assert.notStrictEqual(left.path, right.path);
+		checkColors();
+		puzzle.irowake();
+		checkColors();
+		puzzle.setConfig("irowake", false);
+		assert.equal(fill(left), graphic.linecolor);
+		assert.equal(fill(right), graphic.linecolor);
+	});
+
+	["travel-ice", "travel-cwfloor"].forEach(function(mode) {
+		it("keeps crossing paths separate while drawing on " + mode, function() {
+			var puzzle = new pzpr.Puzzle().open("travelline/3/3");
+			puzzle.setMode("edit");
+			puzzle.mouse.setInputMode(mode);
+			puzzle.mouse.inputPath("left", 3, 3);
+			puzzle.setMode("play");
+			puzzle.mouse.inputPath("left", 1, 3, 5, 3);
+			puzzle.mouse.inputPath("left", 3, 1, 3, 3);
+			puzzle.setConfig("irowake", true);
+
+			var edges = puzzle.board.getc(3, 3).adjborder;
+			edges.left.path.color = "blue";
+			edges.top.path.color = "orange";
+			assert.equal(puzzle.painter.getLineColor(edges.right), "blue");
+			assert.equal(puzzle.painter.getLineColor(edges.top), "orange");
+			puzzle.mouse.inputPath("left", 3, 3, 3, 5);
+			assert.equal(puzzle.painter.getLineColor(edges.bottom), "orange");
+		});
+	});
+
+	it("keeps required lines purple and immutable when coloring paths", function() {
 		var puzzle = new pzpr.Puzzle().open("travelline/3/3");
 		puzzle.setMode("edit");
 		var border = puzzle.board.getb(2, 1);
@@ -917,6 +990,8 @@ describe("Variety:travelline", function() {
 		assert.equal(puzzle.painter.getLineColor(border), "#7b3ff2");
 
 		puzzle.setMode("play");
+		puzzle.setConfig("irowake", true);
+		assert.equal(puzzle.painter.getLineColor(border), "#7b3ff2");
 		border.removeLine();
 		border.setPeke();
 
